@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 import re
 from typing import Any, Callable
 
-from groq import APIError
+from groq import APIError, RateLimitError, APIConnectionError
 from agents import critic_chain, writer_chain
 from tools import discover_papers, papers_to_markdown
 
@@ -52,6 +54,37 @@ def _paper_evidence(papers: list[dict[str, Any]]) -> str:
     return json.dumps(entries, ensure_ascii=False)
 
 
+def _review(topic, papers, report):
+    # Keep source numbers aligned with the writer. Full references are in the report.
+    evidence = [
+        [i, p["title"][:160], p["year"], p["abstract"][:3600 // len(papers)]]
+        for i, p in enumerate(papers, 1)
+    ]
+    inputs = {"topic": topic, "report": report,
+              "research": json.dumps(evidence, ensure_ascii=False)}
+    for attempt in range(2):
+        try:
+            return critic_chain.invoke(inputs)
+        except APIError as exc:
+            status = getattr(exc, "status_code", None)
+            logging.warning("Review attempt %d failed (%s, status %s)",
+                            attempt + 1, type(exc).__name__, status)
+            if attempt:
+                raise
+            if isinstance(exc, RateLimitError):
+                try:
+                    delay = float(exc.response.headers.get("retry-after", "20"))
+                except ValueError:
+                    delay = 20
+                if not 0 <= delay <= 60:
+                    raise
+                time.sleep(delay + 1)
+            elif isinstance(exc, APIConnectionError) or (status and status >= 500):
+                time.sleep(2)
+            else:
+                raise
+
+
 def run_research_pipeline(topic: str, max_papers: int = 10,
                           progress: ProgressCallback | None = None) -> dict[str, Any]:
     """Discover papers, create a cited report, then critique its evidence use.
@@ -94,11 +127,9 @@ def run_research_pipeline(topic: str, max_papers: int = 10,
         progress("writer", state)
 
     try:
-        state["feedback"] = critic_chain.invoke({
-            "topic": topic,
-            "research": state["research_evidence"],
-            "report": state["report"],
-        })
+        state["feedback"] = _review(topic, papers, state["report"])
+    except RateLimitError:
+        state["feedback"] = "The AI review reached its usage limit. Your report is complete but has not been scored."
     except APIError:
         state["feedback"] = "The AI review is temporarily unavailable. The report has not been scored."
     if progress:

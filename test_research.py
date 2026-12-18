@@ -142,7 +142,27 @@ class ResearchTests(unittest.TestCase):
         import httpx
         from groq import APIConnectionError
         failure=APIConnectionError(request=httpx.Request("POST","https://example.org"))
-        with patch.object(pipeline.writer_chain.__class__,"invoke",side_effect=["report",failure]):
+        with patch.object(pipeline.writer_chain.__class__,"invoke",side_effect=["report",failure,failure]), patch("pipeline.time.sleep"):
             data=pipeline.run_research_pipeline("solar")
             self.assertEqual(data["report"],"report")
             self.assertIn("unavailable",data["feedback"])
+
+    @patch("pipeline.time.sleep")
+    @patch("pipeline.discover_papers",return_value=[record])
+    def test_review_throttle(self,search,sleep):
+        import httpx
+        from groq import RateLimitError
+        response=httpx.Response(429,headers={"retry-after":"15"},request=httpx.Request("POST","https://example.org"))
+        failure=RateLimitError("busy",response=response,body=None)
+        with patch.object(pipeline.writer_chain.__class__,"invoke",side_effect=["report",failure,"Score: 8/10"]) as invoke:
+            data=pipeline.run_research_pipeline("solar")
+            sleep.assert_called_once_with(16)
+            self.assertEqual(data["feedback"],"Score: 8/10")
+            self.assertEqual(invoke.call_args_list[1],invoke.call_args_list[2])
+        response.headers["retry-after"]="3600"
+        sleep.reset_mock()
+        with patch.object(pipeline.writer_chain.__class__,"invoke",side_effect=["report",failure]):
+            data=pipeline.run_research_pipeline("solar")
+            sleep.assert_not_called()
+            self.assertEqual(data["report"],"report")
+            self.assertIn("usage limit",data["feedback"])

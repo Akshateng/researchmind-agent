@@ -137,4 +137,9 @@ One line verdict:
 ..."""),
 ])
 
-critic_chain = critic_prompt | llm | StrOutputParser()
+# The review stage handles retry timing explicitly to avoid nested SDK retries.
+review_model = ChatGroq(
+    model="openai/gpt-oss-20b", temperature=0, reasoning_effort="low",
+    timeout=40, max_retries=0,
+)
+critic_chain = critic_prompt | review_model | StrOutputParser()
