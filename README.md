@@ -1,5 +1,9 @@
 # ResearchMind
 
+**[Try the live demo](https://researchmind-agent-cfcab0.onrender.com/)** — Enter a research topic to generate a cited report. No account required.
+
+The first visit after a period of inactivity may take about a minute while the server starts.
+
 ResearchMind is a topic-driven AI research agent that finds scholarly papers and turns their metadata and abstracts into a structured, cited report plus a critical review. It uses FastAPI for its backend, React for its web interface, LangChain and Groq for report generation, public scholarly indexes for paper discovery, and Tavily to surface IEEE Xplore and ACM Digital Library records.
 
 ## How it works
