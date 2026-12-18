@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!*.py
+!requirements.lock
+!frontend/
+frontend/**
+!frontend/package*.json
+!frontend/index.html
+!frontend/vite.config.js
+!frontend/src/
+!frontend/src/*.jsx
+!frontend/src/*.css
