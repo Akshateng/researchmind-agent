@@ -14,6 +14,8 @@ export default function App() {
   const [maxPapers, setMaxPapers] = useState(10);
   const [submittedTopic, setSubmittedTopic] = useState("");
   const [result, setResult] = useState(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [account, setAccount] = useState(() => {
@@ -50,15 +52,52 @@ export default function App() {
   function saveGuestHistory(item) {
     const entries = [{ ...item, id: `guest-${Date.now()}`, created_at: new Date().toISOString() }, ...history].slice(0, 12);
     setHistory(entries);
+    setResult(entries[0]);
     localStorage.setItem("researchmind-guest-history", JSON.stringify(entries));
   }
 
   function restoreHistory(item) {
     setSubmittedTopic(item.topic);
-    setResult({ topic: item.topic, papers: item.papers, report: item.report, feedback: item.feedback });
+    setResult(item);
+    setReviewError("");
     setError("");
     setLoading(false);
     setHistoryOpen(false);
+  }
+
+  async function retryReview() {
+    if (reviewing) return;
+    setReviewing(true);
+    setReviewError("");
+    const guest = String(result.id).startsWith("guest-");
+    try {
+      const response = await fetch(`${API_URL}/api/review`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(!guest && account?.token ? { Authorization: `Bearer ${account.token}` } : {}),
+        },
+        body: JSON.stringify(guest ? {
+          topic: result.topic, report: result.report,
+          papers: result.papers.map(({ title, year, abstract }) => ({ title, year, abstract })),
+        } : { history_id: result.id }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "Could not review this report.");
+      const update = item => item.id === result.id ? { ...item, feedback: payload.feedback, retried: true } : item;
+      setResult(update(result));
+      if (guest) {
+        const entries = guestHistory().map(update);
+        localStorage.setItem("researchmind-guest-history", JSON.stringify(entries));
+        if (!account) setHistory(entries);
+      } else {
+        setHistory(items => items.map(update));
+      }
+    } catch (err) {
+      setReviewError(err.message || "Could not reach the reviewer. Please try again.");
+    } finally {
+      setReviewing(false);
+    }
   }
 
   function openAuth(mode) {
@@ -101,6 +140,7 @@ export default function App() {
     localStorage.removeItem("researchmind-session");
     setAccount(null);
     setSubmittedTopic("");
+    setReviewError("");
     setResult(null);
     setHistory([]);
     setAccountMenuOpen(false);
@@ -121,6 +161,7 @@ export default function App() {
     setTopic("");
     setLoading(true);
     setError("");
+    setReviewError("");
     setResult(null);
     try {
       const response = await fetch(`${API_URL}/api/research`, {
@@ -133,8 +174,8 @@ export default function App() {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail || "Research request failed.");
-      setResult(payload);
       if (account?.token) {
+        setResult({ ...payload, id: payload.history_id });
         setHistory((items) => [{ ...payload, id: payload.history_id, created_at: new Date().toISOString() }, ...items]);
       } else {
         saveGuestHistory(payload);
@@ -150,7 +191,7 @@ export default function App() {
     <main className={`agent-app ${hasConversation ? "has-conversation" : "empty"}`}>
       <nav className="topbar">
         <div className="nav-start">
-          <button className="history-trigger" onClick={() => setHistoryOpen(true)} aria-label="Open research history" title="Research history"><HistoryIcon /></button>
+          <button className="history-trigger" disabled={loading || reviewing} onClick={() => setHistoryOpen(true)} aria-label="Open research history" title="Research history"><HistoryIcon /></button>
           <a className="brand" href="/" title="Start a new ResearchMind chat">
           <span aria-hidden="true" className="brand-mark">R</span> ResearchMind
           </a>
@@ -165,11 +206,11 @@ export default function App() {
             {accountMenuOpen && <div className="account-menu">
               {account ? <>
                 <div className="account-summary"><b>{account.user.name}</b><span>{account.user.email}</span></div>
-                <button disabled={loading} onClick={logout}>Sign out</button>
+                <button disabled={loading || reviewing} onClick={logout}>Sign out</button>
               </> : <>
                 <p>Save your account for future ResearchMind features.</p>
-                <button disabled={loading} onClick={() => openAuth("login")}>Log in</button>
-                <button className="menu-primary" disabled={loading} onClick={() => openAuth("signup")}>Create account</button>
+                <button disabled={loading || reviewing} onClick={() => openAuth("login")}>Log in</button>
+                <button className="menu-primary" disabled={loading || reviewing} onClick={() => openAuth("signup")}>Create account</button>
               </>}
             </div>}
           </div>
@@ -185,10 +226,10 @@ export default function App() {
         <div className="user-turn"><span>You asked about</span><p>{submittedTopic}</p></div>
         {loading && <Thinking />}
         {error && <p className="error" role="alert">{error}</p>}
-        {result && <Results result={result} />}
+        {result && <Results result={result} retry={retryReview} reviewing={reviewing} error={reviewError} />}
       </section>}
       <Composer topic={topic} setTopic={setTopic} maxPapers={maxPapers} setMaxPapers={setMaxPapers}
-        loading={loading} submit={submit} />
+        loading={loading || reviewing} submit={submit} />
       {authOpen && <AuthDialog mode={authMode} form={authForm} setForm={setAuthForm} error={authError}
         loading={authLoading} close={() => setAuthOpen(false)} switchMode={() => { setAuthMode(authMode === "login" ? "signup" : "login"); setAuthError(""); }} submit={submitAuth} />}
     </main>
@@ -292,7 +333,7 @@ function Thinking() {
     <span className="avatar">R</span>
     <div className="assistant-content">
       <strong>Research results</strong>
-      <p><i /> Searching scholarly indexes and preparing your report…</p>
+      <p><i /> Preparing your report. Requests are processed in order and may take a minute…</p>
       <div className="skeleton" aria-hidden="true">
         <span style={{ width: "92%" }} /><span style={{ width: "78%" }} /><span style={{ width: "86%" }} /><span style={{ width: "54%" }} />
       </div>
@@ -309,7 +350,8 @@ function sourceClass(source = "") {
   return "src-other";
 }
 
-function Results({ result }) {
+function Results({ result, retry, reviewing, error }) {
+  const pending = result.papers.length > 0 && result.feedback.startsWith("The AI review ");
   return <article className="assistant-turn result-turn">
     <span className="avatar">R</span>
     <div className="assistant-content">
@@ -339,7 +381,18 @@ function Results({ result }) {
         </svg>
         Download report as PDF
       </button>
-      <details className="critique"><summary>Critic feedback</summary><div className="critique-body"><ReactMarkdown skipHtml disallowedElements={["img"]}>{result.feedback}</ReactMarkdown></div></details>
+      <details className="critique" open={pending || result.retried || undefined}>
+        <summary>Critic feedback</summary>
+        <div className="critique-body">
+          <ReactMarkdown skipHtml disallowedElements={["img"]}>{result.feedback}</ReactMarkdown>
+          {pending && <>
+            <button className="download-report" disabled={reviewing} onClick={retry}>
+              {reviewing ? "Reviewing saved report…" : "Retry feedback"}
+            </button>
+            {error && <p role="alert" className="error">{error}</p>}
+          </>}
+        </div>
+      </details>
     </div>
   </article>;
 }

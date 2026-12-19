@@ -11,7 +11,7 @@ load_dotenv()
 llm = ChatGroq(
     model="openai/gpt-oss-20b",
     timeout=60,
-    max_retries=1,
+    max_retries=0,
     temperature=0,
     reasoning_effort="low",
     )

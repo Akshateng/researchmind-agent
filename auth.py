@@ -178,3 +178,23 @@ def research_history(user_id: int) -> list[dict[str, object]]:
         }
         for row in rows
     ]
+
+
+def saved_report(user_id: int, history_id: int) -> dict | None:
+    with _connection() as connection:
+        row = connection.execute(
+            "SELECT topic, papers_json, report, feedback FROM research_history WHERE user_id=? AND id=?",
+            (user_id, history_id),
+        ).fetchone()
+    if row:
+        return dict(topic=row["topic"], papers=json.loads(row["papers_json"]),
+                    report=row["report"], feedback=row["feedback"])
+    return None
+
+
+def save_feedback(user_id: int, history_id: int, feedback: str) -> None:
+    with _connection() as connection:
+        connection.execute(
+            "UPDATE research_history SET feedback=? WHERE user_id=? AND id=?",
+            (feedback, user_id, history_id),
+        )

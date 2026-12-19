@@ -166,3 +166,49 @@ class ResearchTests(unittest.TestCase):
             sleep.assert_not_called()
             self.assertEqual(data["report"],"report")
             self.assertIn("usage limit",data["feedback"])
+
+    @patch("api.review_report", return_value="Score: 8/10")
+    @patch("api.run_research_pipeline", return_value=dict(result,feedback="The AI review is temporarily unavailable."))
+    def test_retry_owned(self,run,review):
+        _,a=self.account("RetryUser")
+        _,b=self.account("OtherUser")
+        saved=client.post("/api/research",json=topic,headers=a).json()
+        body={"history_id":saved["history_id"]}
+        for headers,status in [({},401),(b,404),(a,200),(a,200)]:
+            self.assertEqual(client.post("/api/review",json=body,headers=headers).status_code,status)
+        self.assertEqual(client.get("/api/history",headers=a).json()["items"][0]["feedback"],"Score: 8/10")
+        review.assert_called_once()
+        run.assert_called_once()
+
+    @patch("api.review_report",return_value="Score: 7/10")
+    def test_retry_guest(self,review):
+        self.assertEqual(client.post("/api/review",json=dict(result,papers=[])).status_code,422)
+        self.assertEqual(client.post("/api/review",json=result).json()["feedback"],"Score: 7/10")
+        review.assert_called_once()
+        self.assertEqual(client.get("/api/history").status_code,401)
+
+    def test_queue(self):
+        import asyncio
+        import time
+        events=[]
+        def run(i):
+            events.append(i)
+            time.sleep(.03)
+            events.append(i)
+        async def overlap():
+            with patch.object(api,"provider_queue",asyncio.Lock()):
+                await asyncio.gather(*(api.queued_call(run,i) for i in range(3)))
+        asyncio.run(overlap())
+        self.assertEqual(events,[0,0,1,1,2,2])
+
+    @patch("pipeline.time.sleep")
+    @patch("pipeline.discover_papers",return_value=[record])
+    def test_writer_throttle(self,search,sleep):
+        import httpx
+        from groq import RateLimitError
+        response=httpx.Response(429,headers={"retry-after":"3"},request=httpx.Request("POST","https://example.org"))
+        failure=RateLimitError("busy",response=response,body=None)
+        with patch.object(pipeline.writer_chain.__class__,"invoke",side_effect=[failure,"report","review"]):
+            data=pipeline.run_research_pipeline("solar")
+        sleep.assert_called_once_with(4)
+        self.assertEqual(data["feedback"],"review")

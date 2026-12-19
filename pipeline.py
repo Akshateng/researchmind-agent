@@ -40,21 +40,14 @@ def _paper_evidence(papers: list[dict[str, Any]]) -> str:
     """Prepare a compact, numbered evidence packet for the report-writing agent."""
     entries = []
     for number, paper in enumerate(papers, start=1):
-        entries.append({
-            "id": number,
-            "title": paper["title"],
-            "authors": paper["authors"][:6],
-            "year": paper["year"],
-            "venue": paper["venue"],
-            "url": paper["url"],
-            "doi": paper["doi"],
-            "abstract_or_index_snippet": paper["abstract"][:9000 // len(papers)] or "No abstract available; cite bibliographic metadata only.",
-            "source_index": paper["source"],
-        })
-    return json.dumps(entries, ensure_ascii=False)
+        entries.append([number, paper["title"][:240], paper["authors"][:3],
+                        paper["year"], paper["venue"][:100], paper["url"],
+                        paper["abstract"][:7200 // len(papers)] or "Metadata only"])
+    return ("Columns: citation number, title, first authors, year, venue, URL, abstract excerpt.\n"
+            + json.dumps(entries, ensure_ascii=False, separators=(",", ":")))
 
 
-def _review(topic, papers, report):
+def review_report(topic, papers, report):
     # Keep source numbers aligned with the writer. Full references are in the report.
     evidence = [
         [i, p["title"][:160], p["year"], p["abstract"][:3600 // len(papers)]]
@@ -62,12 +55,17 @@ def _review(topic, papers, report):
     ]
     inputs = {"topic": topic, "report": report,
               "research": json.dumps(evidence, ensure_ascii=False)}
+    return _invoke(critic_chain, inputs)
+
+
+def _invoke(chain, inputs):
+    """Retry once, respecting Groq's token window without multiplying SDK retries."""
     for attempt in range(2):
         try:
-            return critic_chain.invoke(inputs)
+            return chain.invoke(inputs)
         except APIError as exc:
             status = getattr(exc, "status_code", None)
-            logging.warning("Review attempt %d failed (%s, status %s)",
+            logging.warning("Groq attempt %d failed (%s, status %s)",
                             attempt + 1, type(exc).__name__, status)
             if attempt:
                 raise
@@ -121,13 +119,13 @@ def run_research_pipeline(topic: str, max_papers: int = 10,
             progress("critic", state)
         return state
 
-    generated_report = writer_chain.invoke({"topic": topic, "research": state["research_evidence"]})
+    generated_report = _invoke(writer_chain, {"topic": topic, "research": state["research_evidence"]})
     state["report"] = _repair_malformed_tables(generated_report)
     if progress:
         progress("writer", state)
 
     try:
-        state["feedback"] = _review(topic, papers, state["report"])
+        state["feedback"] = review_report(topic, papers, state["report"])
     except RateLimitError:
         state["feedback"] = "The AI review reached its usage limit. Your report is complete but has not been scored."
     except APIError:

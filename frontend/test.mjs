@@ -59,5 +59,38 @@ try {
  await click('.history-trigger');await p.waitForSelector('.history-empty');await click('[aria-label="Close history"]');
  await click('.account-avatar');await p.getByText('Log in',{exact:true}).click();await login();
  await click('.history-trigger');await click('.history-item');await p.waitForSelector('.report');
+ const guest=await ctx.newPage();
+ guest.setDefaultTimeout(8000);
+ await guest.goto("http://127.0.0.1:19135");
+ await guest.evaluate(()=>{
+   localStorage.removeItem("researchmind-session");
+   localStorage.setItem("researchmind-guest-history",JSON.stringify([{
+     id:"guest-1",topic:"Test report",created_at:new Date().toISOString(),
+     report:"Saved report text",feedback:"The AI review is temporarily unavailable.",
+     papers:[{title:"Paper",authors:[],url:"https://example.org",year:2023,abstract:"Text",source:"Crossref"}]
+   }]));
+ });
+ let calls=0;
+ await guest.route("**/api/review",route=>{
+   calls++;
+   assert.equal(route.request().postDataJSON().report,"Saved report text");
+   return route.fulfill(calls===1 ? {status:429,json:{detail:"Please retry later."}} : {json:{feedback:"Score: 9/10"}});
+ });
+ const restore=async()=>{
+   await guest.reload();
+   await guest.click(".history-trigger");
+   await guest.click(".history-item");
+ };
+ await restore();
+ const retry=guest.getByRole("button",{name:"Retry feedback"});
+ await retry.click();
+ await guest.waitForSelector(".critique [role=alert]");
+ assert.equal(await guest.innerText(".report"),"Saved report text");
+ await retry.click();
+ await guest.getByText("Score: 9/10").waitFor();
+ await restore();
+ assert.match(await guest.textContent(".critique-body"),/Score: 9/);
+ assert.equal(await retry.count(),0);
+ assert.equal(calls,2);
  assert.deepEqual(errors,[]);console.log('Browser flow passed');
 }finally{server.kill();await browser.close()}
